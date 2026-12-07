@@ -49,7 +49,7 @@ class Explicd:
         #vit = timm.create_model('vit_base_patch16_224.orig_in21k', pretrained=True, num_classes=config.num_class)
         vit = timm.create_model('vit_base_patch16_224.orig_in21k', pretrained=False, num_classes=config.num_class)
         vit.head = nn.Identity()
-        vit.load_state_dict(torch.load('/home/gkianfar/scratch/Amin/Skin/MedicalConcept/checkpoint/ViT/vit_base_patch16_224_orig_in21k.pth', weights_only=True))
+        vit.load_state_dict(torch.load(os.path.join(ROOT, 'checkpoint', 'ViT', 'vit_base_patch16_224_orig_in21k.pth'), weights_only=True))
         self.model.model.visual.trunk.load_state_dict(vit.state_dict())
 
         if config.load:
