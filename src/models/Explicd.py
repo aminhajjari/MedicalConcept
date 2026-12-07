@@ -19,7 +19,9 @@ dir_explicd_path = os.path.abspath(os.path.join(os.path.dirname(__file__), '../'
 # Add dir_a to sys.path
 sys.path.append(dir_explicd_path)
 
-# Now you can import the class
+import sys, os
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(ROOT, 'src', 'Explicd'))
 from model import ExpLICD
 
 explicid_isic_dict = {
