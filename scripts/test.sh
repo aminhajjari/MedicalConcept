@@ -61,7 +61,7 @@ need() {
 }
 
 need "$PROJECT_PATH/run_x_to_c_to_y.py"
-need "$PROJECT_PATH/src/Explicd/model.py"
+need "$PROJECT_PATH/src/Explicd/model/__init__.py"
 need "$CHECKPOINT_PATH/explicd_best.pth"
 need "$CHECKPOINT_PATH/ViT/vit_base_patch16_224_orig_in21k.pth"
 need "$CHECKPOINT_PATH/BiomedCLIP/open_clip_config.json"
