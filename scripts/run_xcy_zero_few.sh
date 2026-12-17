@@ -197,51 +197,21 @@ classify() {            # classify <n shots>
     done
 }
 
-summarize() {           # writes results/summary.csv from everything finished so far
-python - <<'PY'
-import glob, os, re
-import pandas as pd
-from sklearn.metrics import balanced_accuracy_score, recall_score
-
-pat = re.compile(r"(PH2|Derm7pt|HAM10000)(?:_split_(\d))?_(MMed|Mistral|Qwen)_.*"
-                 r"_n_demos_(\d+)_refiner_(rule|mmed|mistral)_retrieval_rices\.csv$")
-rows = []
-for path in glob.glob("results/label_prediction/*.csv"):
-    m = pat.match(os.path.basename(path))
-    if not m:
-        continue
-    ds, split, clf, shots, ref = m.groups()
-    d = pd.read_csv(path)
-    y, p = d.gt_response, d.llm_response
-    rows.append(dict(dataset=ds, shots=int(shots), refiner=ref, classifier=clf, N=len(d),
-                     BAcc=100 * balanced_accuracy_score(y, p),
-                     Sens=100 * recall_score(y, p, pos_label="melanoma", zero_division=0),
-                     Spec=100 * recall_score(y, p, pos_label="nevus", zero_division=0)))
-
-keys = ["dataset", "shots", "refiner", "classifier"]
-# PH2: mean of the 5 splits, N = total images
-t = pd.DataFrame(rows).groupby(keys).agg(
-    N=("N", "sum"), BAcc=("BAcc", "mean"), Sens=("Sens", "mean"), Spec=("Spec", "mean")
-).round(2).reset_index()
-t.to_csv("results/summary.csv", index=False)
-print(t.to_string(index=False))
-print("\nBalanced accuracy (rows: refiner, columns: classifier)")
-for (ds, n), g in t.groupby(["dataset", "shots"]):
-    print(f"\n{ds}, {n}-shot")
-    print(g.pivot(index="refiner", columns="classifier", values="BAcc").to_string())
-PY
+summarize() {           # quietly refresh results/tables from everything finished so far
+    python "$PROJECT_PATH/make_tables.py" --results results --quiet
 }
 
 # ============ PHASE 1: ZERO-SHOT ============
 echo "===== PHASE 1: zero-shot ====="
 generate_concepts test
 classify 0
-summarize
+echo "===== ZERO-SHOT RESULTS ====="
+python "$PROJECT_PATH/make_tables.py" --results results
+python "$PROJECT_PATH/analyze_refinement.py"
 # Keep a copy: phase 2 rewrites the concept files
 if [[ ! -d results/zeroshot ]]; then
     mkdir -p results/zeroshot
-    python "$PROJECT_PATH/analyze_refinement.py"
-    cp -r results/concept_prediction results/summary.csv results/refinement_analysis.csv results/zeroshot/
+    cp -r results/concept_prediction results/tables results/refinement_analysis.csv results/zeroshot/
 fi
 echo "===== PHASE 1 done $(date): $RUN_DIR/results/zeroshot ====="
 
@@ -250,11 +220,11 @@ echo "===== PHASE 2: few-shot ====="
 generate_concepts all
 for n in "${FEW_SHOTS[@]}"; do
     classify "$n"
-    summarize > /dev/null        # keep summary.csv current after each shot
+    summarize                    # keep tables current after each shot
 done
 
 echo "===== FINAL RESULTS (zero + few shot) ====="
-summarize
+python "$PROJECT_PATH/make_tables.py" --results results
 python "$PROJECT_PATH/analyze_refinement.py"
 
 # ---------- Sanity checks: the code hides these failures ----------
@@ -269,6 +239,6 @@ echo "mistral: unusable, rebuilt:        $(count mistral 'Extraction successful'
 echo "mistral: unusable, kept original:  $(count mistral 'Mistral produced invalid output')"
 echo "mistral: errors (kept original):    $(count mistral 'Mistral error')"
 echo "===== Unparsed classifier answers (counted as nevus) ====="
-grep -h "\[PARSE\]" logs/classify_*.log
+echo "total unparsed answers: $(grep -h "\[PARSE\]" logs/classify_*.log | awk '{s+=$(NF-2)} END{print s+0}')"
 
 echo "Finished $(date). Results in $RUN_DIR/results"
