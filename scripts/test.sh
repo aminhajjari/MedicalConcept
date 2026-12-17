@@ -202,7 +202,7 @@ echo "mistral: unusable, rebuilt:        $(count mistral 'Extraction successful'
 echo "mistral: unusable, kept original:  $(count mistral 'Mistral produced invalid output')"
 echo "mistral: errors (kept original):    $(count mistral 'Mistral error')"
 echo "===== Unparsed classifier answers (counted as nevus) ====="
-grep -h "\[PARSE\]" logs/classify_*.log
+echo "total unparsed answers: $(grep -h "\[PARSE\]" logs/classify_*.log | awk '{s+=$(NF-2)} END{print s+0}')"
 
 if [[ "$FAIL" -ne 0 ]]; then
     echo "===== TEST FAILED: do not start the full run. Logs: $RUN_DIR/logs =====" >&2
