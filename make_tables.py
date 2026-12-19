@@ -37,15 +37,15 @@ W = 78
 NAME = re.compile(
     r"(?P<ds>PH2|Derm7pt|HAM10000)(?:_split_(?P<split>\d+))?_(?P<clf>MMed|Mistral|Qwen|MedGemma)"
     r"_diagnostic_report_validation_.*_n_demos_(?P<shots>\d+)_refiner_(?P<ref>rule|mmed|mistral|none)"
-    r"_retrieval_(?P<ret>rices|random)\.csv$"
+    r"_retrieval_(?P<ret>rices|random)(?P<nh>_nohint)?\.csv$"
 )
 
 
-def load(results_dir):
+def load(results_dir, nohint=False):
     rows = []
     for path in glob.glob(os.path.join(results_dir, "label_prediction", "*.csv")):
         m = NAME.match(os.path.basename(path))
-        if not m or m["ret"] != "rices":
+        if not m or m["ret"] != "rices" or bool(m["nh"]) != nohint:
             continue
         d = pd.read_csv(path)
         y = d.gt_response.str.lower().str.strip()
@@ -169,9 +169,11 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--results", default="results")
     ap.add_argument("--quiet", action="store_true")
+    ap.add_argument("--nohint", action="store_true",
+                    help="read the *_nohint.csv files (0-shot prompt without the decision-criteria hint)")
     a = ap.parse_args()
 
-    df = load(a.results)
+    df = load(a.results, a.nohint)
     tdir = os.path.join(a.results, "tables")
     os.makedirs(tdir, exist_ok=True)
     df.round(2).to_csv(os.path.join(tdir, "all_results.csv"), index=False)
