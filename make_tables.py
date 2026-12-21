@@ -1,22 +1,4 @@
-#!/usr/bin/env python3
-"""
-make_tables.py - clean result tables for the x -> c -> y job.
 
-Reads results/label_prediction/*.csv and prints, for each dataset (PH2, Derm7pt,
-HAM10000), with rows = refiner + classifier (Rule+MMed, Rule+Mistral, Rule+Qwen,
-MMed+MMed, ... Mistral+Qwen):
-
-  TABLE 1  zero-shot: BAcc / Sens / Spec / difference vs the paper
-  TABLE 2  zero + few-shot: BAcc for 0,1,2,4,8 shots side by side
-  TABLE 3  detailed view: BAcc / Sens / Spec / difference vs paper for every shot
-
-PH2 is the mean of its 5 splits. Saves results/tables/{tables.txt, all_results.csv,
-table_bacc.csv}.
-
-  python make_tables.py                         # inside the job output folder
-  python make_tables.py --results /path/to/outputs_3x3/<jobid>/results
-  python make_tables.py --quiet                 # save files only
-"""
 import argparse
 import glob
 import os
@@ -28,15 +10,17 @@ from sklearn.metrics import balanced_accuracy_score, recall_score
 
 PAPER_BACC = {"PH2": 78.07, "Derm7pt": 78.56, "HAM10000": 76.00}   # paper 0-shot
 DATASETS = ["PH2", "Derm7pt", "HAM10000"]
-REFINERS = ["rule", "mmed", "mistral"]
+REFINERS = ["rule", "mmed", "mistral", "vlmgemma", "vlmqwen"]
+ADAPTIVE = ["vlmgemma", "vlmqwen"]
 CLASSIFIERS = ["MMed", "Mistral", "Qwen"]
-REF_LABEL = {"rule": "Rule", "mmed": "MMed", "mistral": "Mistral"}
+REF_LABEL = {"rule": "Rule", "mmed": "MMed", "mistral": "Mistral",
+             "vlmgemma": "Adapt-MedGemma", "vlmqwen": "Adapt-QwenVL"}
 SHOTS = [0, 1, 2, 4, 8]
 W = 78
 
 NAME = re.compile(
     r"(?P<ds>PH2|Derm7pt|HAM10000)(?:_split_(?P<split>\d+))?_(?P<clf>MMed|Mistral|Qwen|MedGemma)"
-    r"_diagnostic_report_validation_.*_n_demos_(?P<shots>\d+)_refiner_(?P<ref>rule|mmed|mistral|none)"
+    r"_diagnostic_report_validation_.*_n_demos_(?P<shots>\d+)_refiner_(?P<ref>rule|mmed|mistral|vlmgemma|vlmqwen|none)"
     r"_retrieval_(?P<ret>rices|random)(?P<nh>_nohint)?\.csv$"
 )
 
@@ -165,6 +149,33 @@ def table_detail(df):
     return out
 
 
+def table_adaptive(df):
+    """Separate comparison: the adaptive (image-aware) refiners against the 3 text-only refiners."""
+    if not df.refiner.isin(ADAPTIVE).any():
+        return []
+    out = ["", "", "#" * W, "  TABLE 4: ADAPTIVE (IMAGE-AWARE) REFINERS vs TEXT-ONLY REFINERS", "#" * W]
+    for ds in DATASETS:
+        sub = df[df.dataset == ds]
+        if not sub.refiner.isin(ADAPTIVE).any():
+            continue
+        for clf in CLASSIFIERS:
+            c = sub[sub.classifier == clf]
+            if c.empty:
+                continue
+            out += ["", f"  {ds} | classifier = {clf} | zero-shot  (paper 0-shot BAcc = {PAPER_BACC[ds]:.2f}%)",
+                    f"  {'Refiner':<18}{'BAcc':>9}{'Sens':>9}{'Spec':>9}{'vs Rule':>10}"]
+            out.append("  " + "-" * 55)
+            base = get(df, ds, "rule", clf, 0, "BAcc")
+            for r in REFINERS:
+                b, se, sp = (get(df, ds, r, clf, 0, k) for k in ("BAcc", "Sens", "Spec"))
+                if b is None:
+                    continue
+                d = "" if base is None or r == "rule" else f"{b - base:+.2f}"
+                out.append(f"  {REF_LABEL[r]:<18}{b:>8.2f}%{se:>8.2f}%{sp:>8.2f}%{d:>10}")
+        out.append("=" * W)
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--results", default="results")
@@ -182,7 +193,7 @@ def main():
     wide.columns = [f"{n}-shot" for n in wide.columns]
     wide.to_csv(os.path.join(tdir, "table_bacc.csv"))
 
-    text = "\n".join(table_zero(df) + table_fewshot(df) + table_detail(df)) + "\n"
+    text = "\n".join(table_zero(df) + table_fewshot(df) + table_detail(df) + table_adaptive(df)) + "\n"
     with open(os.path.join(tdir, "tables.txt"), "w") as f:
         f.write(text)
     if not a.quiet:
