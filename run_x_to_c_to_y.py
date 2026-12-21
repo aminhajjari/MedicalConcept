@@ -26,6 +26,12 @@ from mmed_refiner import MMedBasedRefiner
 # LOCAL CHECKPOINT PATH
 # ==============================
 MMED_CKPT_PATH = '/home/gkianfar/scratch/Amin/Skin/MedicalConcept/checkpoint/MMed-Llama-3-8B-EnIns'
+# Adaptive (image-aware) refiners: a VLM re-checks the low-confidence concepts.
+VLM_REFINERS = ('vlmgemma', 'vlmqwen')
+VLM_DEFAULT_CKPT = {
+    'vlmgemma': '/home/gkianfar/scratch/Amin/Skin/MedicalConcept/checkpoint/MedGemma-4b-it',
+    'vlmqwen':  '/home/gkianfar/scratch/Amin/Skin/MedicalConcept/checkpoint/Qwen2.5-VL-7B-Instruct',
+}
 
 
 
@@ -97,7 +103,7 @@ def x_to_c(model_name: str, dataset:str, ckpt:str=None, split=None, raw_values=F
            concept_extractor:str=None, report_path: str = None, use_demos=False, 
            n_demos=0, ground_truth_concepts=False, refiner_name:str='mmed', 
            predict_for_train_set=False, data_path='data', concept_reference_dict: str = 'PH2',
-           margin_threshold: float = 0.2):
+           margin_threshold: float = 0.2, vlm_ckpt: str = None, vlm_mode: str = 'fuse'):
     """Predicts concepts from MONET.
 
     Args:
@@ -113,6 +119,8 @@ def x_to_c(model_name: str, dataset:str, ckpt:str=None, split=None, raw_values=F
     """
     # ── refinement statistics collector ──────────────────────────────────────
     dict_refinement_stats = dict()
+    dict_vlm_stats = []          # per-concept decisions of the adaptive (VLM) refiner
+    vlm_verifier = None
         # Set concept reference dictionary
     if concept_reference_dict == "PH2":          # Note: this variable comes from parameter
         concept_reference_dict = concept_reference_dict_PH2
@@ -157,6 +165,10 @@ def x_to_c(model_name: str, dataset:str, ckpt:str=None, split=None, raw_values=F
         elif refiner_name == 'none':
             print("\n[INFO] No refinement.")
             mmed_refiner = None   
+        elif refiner_name in VLM_REFINERS:
+            from vlm_refiner import build_vlm_verifier
+            mmed_refiner = None
+            vlm_verifier = build_vlm_verifier(vlm_ckpt or VLM_DEFAULT_CKPT[refiner_name], refiner_name)
     else:
         raise TypeError(f"The specififed model {model_name} does not have a valid implementation.")
       
@@ -197,9 +209,12 @@ def x_to_c(model_name: str, dataset:str, ckpt:str=None, split=None, raw_values=F
                      config=config,
                      use_self_refine=True,
                      llm_refiner=mmed_refiner,
-                     margin_threshold=margin_threshold
+                     margin_threshold=margin_threshold,
+                     vlm_verifier=vlm_verifier, pil_image=imgs[0], vlm_mode=vlm_mode
                 )
                     
+            for _d in refinement_info.get('vlm', []):
+                dict_vlm_stats.append({'image_id': img_ids[0], **_d})
             # ── save refinement stats for this image ──────────────────────
             dict_refinement_stats[img_ids[0]] = {
                 'initial_violations': refinement_info['initial_violations'],
@@ -287,8 +302,11 @@ def x_to_c(model_name: str, dataset:str, ckpt:str=None, split=None, raw_values=F
                      config=config,
                      use_self_refine=True,
                      llm_refiner=mmed_refiner,
-                     margin_threshold=margin_threshold 
+                     margin_threshold=margin_threshold,
+                     vlm_verifier=vlm_verifier, pil_image=imgs[0], vlm_mode=vlm_mode
                 )
+                 for _d in refinement_info.get('vlm', []):
+                     dict_vlm_stats.append({'image_id': img_ids[0], **_d})
                  # ── save refinement stats for this train image ────────────
                  dict_refinement_stats[img_ids[0]] = {
                     'initial_violations': refinement_info['initial_violations'],
@@ -386,6 +404,11 @@ def x_to_c(model_name: str, dataset:str, ckpt:str=None, split=None, raw_values=F
             )
         stats_df.to_csv(stats_path, index=False)
         print(f"Refinement stats saved to {stats_path}")
+    if dict_vlm_stats:
+        tag = f"{dataset}" if split is None else f"{dataset}_split_{split}"
+        vlm_path = f"results/concept_prediction/{tag}_vlm_decisions_Explicd_refiner_{refiner_name}.csv"
+        pd.DataFrame(dict_vlm_stats).to_csv(vlm_path, index=False)
+        print(f"VLM decisions saved to {vlm_path}")
     # ─────────────────────────────────────────────────────────────────────────
 
     # free GPU memory
@@ -709,17 +732,21 @@ if __name__ == "__main__":
     parser.add_argument('--generate_concepts', action="store_true")
     parser.add_argument('--data_path', type=str, default='data')
     parser.add_argument('--refiner', type=str, default='mmed',
-                        choices=['rule', 'mistral', 'mmed', 'none'],
+                        choices=['rule', 'mistral', 'mmed', 'none', 'vlmgemma', 'vlmqwen'],
                         help='Concept refiner arm. ONLY rule/mistral/mmed are valid — '
                              'Qwen and MedGemma are classifier-only models.')
     parser.add_argument('--refiner_list', nargs='+', default=None,
-                        choices=['rule', 'mistral', 'mmed', 'none'],
+                        choices=['rule', 'mistral', 'mmed', 'none', 'vlmgemma', 'vlmqwen'],
                         help='Sweep several refiner arms in ONE process (model loaded once).')
     parser.add_argument('--split_list', nargs='+', type=int, default=None,
                         help='Sweep several PH2 splits in ONE process.')
     parser.add_argument('--random_demos', action="store_true", help='Use random demo selection instead of RICES')
     parser.add_argument('--no_hint', action="store_true", help='Disable hint in prompt (affects output filename tag)')
     parser.add_argument('--margin_threshold', type=float, default=0.2)
+    parser.add_argument('--vlm_ckpt', type=str, default=None,
+                        help='Checkpoint of the adaptive (image-aware) refiner; default depends on --refiner.')
+    parser.add_argument('--vlm_mode', type=str, default='fuse', choices=['fuse', 'vlm'],
+                        help='fuse = Explicd x VLM probabilities, vlm = VLM overrides low-confidence concepts.')
     args = parser.parse_args()
     seed_everything(seed=42)
 
@@ -746,7 +773,9 @@ if __name__ == "__main__":
             predict_for_train_set=args.predict_for_train_set,
             data_path=args.data_path,
             refiner_name=args.refiner,
-            margin_threshold=args.margin_threshold
+            margin_threshold=args.margin_threshold,
+            vlm_ckpt=args.vlm_ckpt,
+            vlm_mode=args.vlm_mode
         )
 
     # ====================== STEP 2 + 3: Classify and Evaluate ======================
