@@ -1,11 +1,10 @@
-
 import pandas as pd
 import numpy as np
 from pathlib import Path
 
 RESULTS_DIR = Path("results/concept_prediction")
 DATASETS = ["Derm7pt", "HAM10000"]
-REFINERS = ["rule", "mistral", "mmed"]
+REFINERS = ["rule", "mistral", "mmed", "vlmgemma", "vlmqwen"]
 N_SPLITS = 5  # for PH2
 
 def load_stats(dataset, refiner, split=None):
