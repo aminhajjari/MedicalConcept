@@ -61,6 +61,12 @@ class Explicd:
         self.config = config
 
     def get_concept_predictions(self, batch, config):
+        concepts_str, raw_scores, concept_margins, _ = self.get_concept_predictions_detailed(batch, config)
+        return concepts_str, raw_scores, concept_margins
+
+    def get_concept_predictions_detailed(self, batch, config):
+        """Same as get_concept_predictions, plus the per-concept option lists and probabilities
+        (needed by the adaptive image-aware refiner)."""
         template = """The color is {}, the shape is {}, the border is {}, the dermoscopic patterns are {}, the texture is {}, the symmetry is {}, the elevation is {}."""
 
         val_transforms = copy.deepcopy(config.preprocess)
@@ -79,9 +85,12 @@ class Explicd:
             concept_preds = []
             raw_scores = []
             concept_margins = {}
+            concept_details = {}
             for key in self.model.concept_token_dict.keys():
                 scores = softmax(image_logits_dict[key].cpu().numpy())
                 raw_scores.extend(scores.flatten())
+                concept_details[key] = {'options': list(self.model.concept_list[key]),
+                                        'probs': scores.flatten().copy()}
                 # top-1 minus top-2 probability = confidence margin for this concept
                 flat = scores.flatten()
                 top2 = np.sort(flat)[::-1][:2]
@@ -92,11 +101,12 @@ class Explicd:
 
             dict_data[img_id] = template.format(*concept_preds)
         
-        return dict_data[img_id], raw_scores, concept_margins
+        return dict_data[img_id], raw_scores, concept_margins, concept_details
 
     
     def get_concept_predictions_with_self_refine(self, batch, config, use_self_refine=True,
-                                                 llm_refiner=None, margin_threshold=0.2):
+                                                 llm_refiner=None, margin_threshold=0.2,
+                                                 vlm_verifier=None, pil_image=None, vlm_mode="fuse"):
         """
         Step 1: Explicd extracts initial concepts from image (VLM job)
         Step 2: MMed refines concepts for clinical consistency (LLM job)
@@ -115,9 +125,34 @@ class Explicd:
         from src.self_refiner.concept_refiner import ConceptSelfRefine
 
         # Step 1: Explicd extracts initial concepts from image (VLM job)
-        concepts_str, raw_scores, concept_margins = self.get_concept_predictions(batch, config)
+        concepts_str, raw_scores, concept_margins, concept_details = \
+            self.get_concept_predictions_detailed(batch, config)
         
         print(f"\n[Explicd] Initial concepts: {concepts_str}")
+
+        # ── Adaptive refiner: an image-aware VLM re-checks the low-confidence concepts ──
+        if vlm_verifier is not None:
+            from vlm_refiner import verify_concepts, count_rule_violations
+            vlm_verifier.set_image(pil_image)
+            initial_str = concepts_str
+            _, vlm_details, concepts_str = verify_concepts(
+                concept_options={k: v['options'] for k, v in concept_details.items()},
+                explicd_probs={k: v['probs'] for k, v in concept_details.items()},
+                margins=concept_margins,
+                score_fn=vlm_verifier,
+                tau=margin_threshold,
+                mode=vlm_mode,
+            )
+            print(f"[VLM] {len(vlm_details)} uncertain concept(s), "
+                  f"{sum(d['changed'] for d in vlm_details)} changed: {vlm_details}")
+            refinement_info = {
+                'iterations': 1,
+                'converged': True,
+                'initial_violations': count_rule_violations(initial_str),
+                'final_violations': count_rule_violations(concepts_str),
+                'vlm': vlm_details,
+            }
+            return concepts_str, raw_scores, refinement_info
 
         refinement_info = {
             'iterations': 0, 
